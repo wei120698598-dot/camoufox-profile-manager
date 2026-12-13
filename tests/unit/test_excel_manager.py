@@ -296,3 +296,66 @@ async def test_a_file_that_is_not_a_workbook_is_reported_not_raised(profile_mana
     assert result["success"] is False
     assert result["created_count"] == 0
     assert result["errors"]
+
+
+@pytest.mark.asyncio
+async def test_excel_roundtrip_preserves_postal_code_and_shadowsocks(profile_manager):
+    from camoufox_pm.core.models import BrowserSettings
+
+    await profile_manager.create_profile(
+        name="jp-ss",
+        browser_settings=BrowserSettings(
+            timezone="Asia/Tokyo",
+            languages=["ja-JP", "ja"],
+            locale="ja_JP",
+            postal_code="100-0001",
+        ),
+        proxy_config={
+            "type": "ss",
+            "server": "jp.example:8388",
+            "method": "aes-256-gcm",
+            "password": "ss-secret-password",
+        },
+    )
+    excel_manager = ExcelManager(profile_manager)
+    exported = await excel_manager.export_profiles_to_excel()
+    assert cell(exported, 2, "postal_code", excel_manager) == "100-0001"
+    assert cell(exported, 2, "proxy_type", excel_manager) == "ss"
+    assert cell(exported, 2, "proxy_method", excel_manager) == "aes-256-gcm"
+    assert cell(exported, 2, "proxy_password", excel_manager) == "ss-secret-password"
+
+    await profile_manager.delete_profile((await profile_manager.list_profiles())[0].id)
+    imported_res = await excel_manager.import_profiles_from_excel(exported)
+    assert imported_res["error_count"] == 0
+    assert imported_res["created_count"] == 1
+    imported = (await profile_manager.list_profiles())[0]
+    assert imported.browser_settings.postal_code == "100-0001"
+    assert imported.proxy is not None
+    assert imported.proxy.type.value == "ss"
+    assert imported.proxy.method == "aes-256-gcm"
+    assert imported.proxy.password == "ss-secret-password"
+
+
+@pytest.mark.asyncio
+async def test_excel_roundtrip_preserves_trojan(profile_manager):
+    await profile_manager.create_profile(
+        name="jp-trojan",
+        proxy_config={
+            "type": "trojan",
+            "server": "os.example:443",
+            "password": "trojan-excel-secret",
+        },
+    )
+    excel_manager = ExcelManager(profile_manager)
+    exported = await excel_manager.export_profiles_to_excel()
+    assert cell(exported, 2, "proxy_type", excel_manager) == "trojan"
+    assert cell(exported, 2, "proxy_password", excel_manager) == "trojan-excel-secret"
+    assert not cell(exported, 2, "proxy_method", excel_manager)
+
+    await profile_manager.delete_profile((await profile_manager.list_profiles())[0].id)
+    imported_res = await excel_manager.import_profiles_from_excel(exported)
+    assert imported_res["error_count"] == 0
+    imported = (await profile_manager.list_profiles())[0]
+    assert imported.proxy is not None
+    assert imported.proxy.type.value == "trojan"
+    assert imported.proxy.password == "trojan-excel-secret"

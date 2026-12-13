@@ -40,7 +40,27 @@ proxy.example:8080
 https://user:password@proxy.example:443
 socks5://user:password@proxy.example:1080
 socks5://[2001:db8::1]:1080
+ss://aes-256-gcm:password@proxy.example:8388
+trojan://password@proxy.example:443
 ```
+
+A Clash YAML node or a configuration's `proxies:` list can be pasted directly:
+
+```yaml
+name: example-node
+type: trojan
+server: proxy.example
+port: 443
+password: password
+alpn:
+  - h2
+  - http/1.1
+udp: true
+```
+
+Trojan uses fixed TLS defaults (ALPN `h2,http/1.1`, SNI from the server name)
+and always verifies the certificate. `skip-cert-verify` and `udp` are not
+supported; nodes requesting them are refused or ignore the UDP flag.
 
 A bare server uses HTTP. Percent-encode special characters in credentials:
 `p%40ss%3Aword` represents `p@ss:word`. Paths, query strings and fragments are

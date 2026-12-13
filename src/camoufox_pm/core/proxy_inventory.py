@@ -24,10 +24,10 @@ from .profile_operations import profile_operation
 from .proxy_import import normalize_proxy_server
 
 _PUBLIC_COLUMNS = (
-    "id, name, type, server, username, country, row_version, last_check, "
+    "id, name, type, server, username, method, country, row_version, last_check, "
     "created_at, updated_at, (password IS NOT NULL AND password != '') AS has_password"
 )
-_CONFIG_FIELDS = frozenset({"type", "server", "username", "password", "country"})
+_CONFIG_FIELDS = frozenset({"type", "server", "username", "password", "method", "country"})
 
 
 class ProxyNotFound(ValueError):
@@ -108,7 +108,7 @@ class ProxyInventory:
 
     def _secret_config(self, proxy_id: str, expected_version: int | None = None) -> ProxyConfig:
         row = self.connection.execute(
-            "SELECT type, server, username, password, country, row_version "
+            "SELECT type, server, username, password, method, country, row_version "
             "FROM proxy_inventory WHERE id = ?",
             (proxy_id,),
         ).fetchone()
@@ -121,6 +121,7 @@ class ProxyInventory:
             server=row["server"],
             username=row["username"],
             password=_clear_password(row["password"]),
+            method=row["method"],
             country=row["country"],
         )
 
@@ -138,14 +139,12 @@ class ProxyInventory:
         )
         config.server = normalize_proxy_server(config.server)
         config.validate_authentication()
-        if config.password and not config.username:
-            raise ValueError("A proxy password requires a username")
         password = _stored_password(config.password)
         with self.connection:
             self.connection.execute(
                 "INSERT INTO proxy_inventory "
-                "(id,name,type,server,username,password,country,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "(id,name,type,server,username,password,method,country,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     proxy_id,
                     values["name"],
@@ -153,6 +152,7 @@ class ProxyInventory:
                     config.server,
                     config.username,
                     password,
+                    config.method,
                     config.country,
                     now,
                     now,
@@ -170,30 +170,76 @@ class ProxyInventory:
         has_password = (
             bool(changes["password"]) if "password" in changes else current["has_password"]
         )
-        if has_password and not username:
-            raise ValueError("A proxy password requires a username")
         protocol = ProxyType(changes.get("type", current["type"]))
-        if protocol == ProxyType.SOCKS4 and (username or has_password):
-            raise ValueError(
-                "SOCKS4 username/password authentication is unsupported. Use SOCKS5 instead."
-            )
-        if protocol == ProxyType.SOCKS5 and {"type", "username", "password"}.intersection(changes):
-            password = (
-                changes["password"]
-                if "password" in changes
-                else (
-                    self._secret_config(proxy_id, expected_version).password
-                    if has_password
-                    else None
+        method = changes.get("method", current.get("method"))
+        if protocol == ProxyType.SHADOWSOCKS:
+            if not method and username:
+                method = username
+                username = None
+                changes = {**changes, "method": method, "username": None}
+            if {"type", "method", "password", "username"}.intersection(changes):
+                password = (
+                    changes["password"]
+                    if "password" in changes
+                    else (
+                        self._secret_config(proxy_id, expected_version).password
+                        if has_password
+                        else None
+                    )
                 )
-            )
-            config = ProxyConfig(
-                type=protocol, server=current["server"], username=username, password=password
-            )
-            config.validate_authentication()
+                config = ProxyConfig(
+                    type=protocol, server=current["server"], method=method, password=password
+                )
+                config.validate_authentication()
+                if "method" in changes or config.method != method:
+                    changes = {**changes, "method": config.method}
+        elif protocol == ProxyType.TROJAN:
+            # Trojan authenticates with a password only; the shared username and
+            # cipher columns stay empty so the generic "password needs username"
+            # rule does not apply.
+            if {"type", "server", "username", "password", "method"}.intersection(changes):
+                password = (
+                    changes["password"]
+                    if "password" in changes
+                    else (
+                        self._secret_config(proxy_id, expected_version).password
+                        if has_password
+                        else None
+                    )
+                )
+                config = ProxyConfig(
+                    type=protocol,
+                    server=changes.get("server", current["server"]),
+                    password=password,
+                )
+                config.validate_authentication()
+            changes = {**changes, "username": None, "method": None}
+        else:
+            if has_password and not username:
+                raise ValueError("A proxy password requires a username")
+            if protocol == ProxyType.SOCKS4 and (username or has_password):
+                raise ValueError(
+                    "SOCKS4 username/password authentication is unsupported. Use SOCKS5 instead."
+                )
+            if protocol == ProxyType.SOCKS5 and {"type", "username", "password"}.intersection(
+                changes
+            ):
+                password = (
+                    changes["password"]
+                    if "password" in changes
+                    else (
+                        self._secret_config(proxy_id, expected_version).password
+                        if has_password
+                        else None
+                    )
+                )
+                config = ProxyConfig(
+                    type=protocol, server=current["server"], username=username, password=password
+                )
+                config.validate_authentication()
         columns = []
         values = []
-        for field in ("name", "type", "server", "username", "password", "country"):
+        for field in ("name", "type", "server", "username", "password", "method", "country"):
             if field not in changes:
                 continue
             value = changes[field]
@@ -347,8 +393,8 @@ class ProxyInventory:
                     self.connection.execute("BEGIN IMMEDIATE")
                     candidates = self.connection.execute(
                         "SELECT id FROM proxy_inventory WHERE type = ? AND server = ? "
-                        "AND username IS ?",
-                        (config.type.value, config.server, config.username),
+                        "AND username IS ? AND method IS ?",
+                        (config.type.value, config.server, config.username, config.method),
                     ).fetchall()
                     duplicate = any(
                         self._secret_config(row["id"]).password == config.password

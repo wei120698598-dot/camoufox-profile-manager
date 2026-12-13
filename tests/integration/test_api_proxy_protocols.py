@@ -142,3 +142,82 @@ async def test_explicitly_clearing_socks_credentials_does_not_require_a_lost_key
         assert cleared.status_code == 200 and not cleared.json()["data"]["has_password"]
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_shadowsocks_library_crud_import_and_redaction(client, monkeypatch):
+    monkeypatch.setenv("CPM_SECRET_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    try:
+        created = await client.post(
+            "/api/v1/proxies",
+            json={
+                "name": "SG Shadowsocks",
+                "type": "ss",
+                "server": "sg.example:8388",
+                "method": "aes-256-gcm",
+                "password": "sg-secret-password",
+                "country": "SG",
+            },
+        )
+        assert created.status_code == 201
+        proxy = created.json()["data"]
+        assert proxy["type"] == "ss"
+        assert proxy["method"] == "aes-256-gcm"
+        assert proxy["username"] is None
+        assert proxy["has_password"] is True
+        assert "sg-secret-password" not in created.text
+
+        imported = await client.post(
+            "/api/v1/proxies/import",
+            json={"text": "ss://chacha20-ietf-poly1305:import-secret@kr.example:9443#KR"},
+        )
+        assert imported.status_code == 200
+        items = imported.json()["data"]["created"]
+        assert len(items) == 1
+        assert items[0]["type"] == "ss"
+        assert items[0]["method"] == "chacha20-ietf-poly1305"
+        assert "import-secret" not in imported.text
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_trojan_library_crud_import_and_redaction(client, monkeypatch):
+    monkeypatch.setenv("CPM_SECRET_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    try:
+        created = await client.post(
+            "/api/v1/proxies",
+            json={
+                "name": "JP Trojan",
+                "type": "trojan",
+                "server": "os.example:443",
+                "password": "trojan-secret-password",
+                "username": "ignored-user",
+                "country": "JP",
+            },
+        )
+        assert created.status_code == 201
+        proxy = created.json()["data"]
+        assert proxy["type"] == "trojan"
+        assert proxy["username"] is None
+        assert proxy["has_password"] is True
+        assert "trojan-secret-password" not in created.text
+
+        imported = await client.post(
+            "/api/v1/proxies/import",
+            json={
+                "text": (
+                    "name: node\ntype: trojan\nserver: kr.example\nport: 443\n"
+                    "password: imported-trojan-secret\n"
+                )
+            },
+        )
+        assert imported.status_code == 200
+        items = imported.json()["data"]["created"]
+        assert len(items) == 1
+        assert items[0]["type"] == "trojan"
+        assert "imported-trojan-secret" not in imported.text
+    finally:
+        get_settings.cache_clear()

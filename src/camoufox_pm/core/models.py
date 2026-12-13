@@ -61,16 +61,20 @@ class ProxyType(str, Enum):
     HTTPS = "https"
     SOCKS4 = "socks4"
     SOCKS5 = "socks5"
+    SHADOWSOCKS = "ss"
+    TROJAN = "trojan"
 
     @classmethod
     def _missing_(cls, value):
         # Persist the existing canonical values so older databases and managers
         # never encounter a new enum merely because an import used an alias.
-        return (
-            {"socks4a": cls.SOCKS4, "socks5h": cls.SOCKS5}.get(value)
-            if isinstance(value, str)
-            else None
-        )
+        if not isinstance(value, str):
+            return None
+        return {
+            "socks4a": cls.SOCKS4,
+            "socks5h": cls.SOCKS5,
+            "shadowsocks": cls.SHADOWSOCKS,
+        }.get(value.lower())
 
 
 class WebRTCMode(str, Enum):
@@ -89,11 +93,43 @@ class ProxyConfig(BaseModel):
     server: str
     username: str | None = None
     password: str | None = None
+    method: str | None = None
     country: str | None = None
 
-    def validate_authentication(self) -> None:
-        from .socks_relay import validate_credentials
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_shadowsocks_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        updated = dict(data)
+        raw_type = updated.get("type")
+        is_ss = raw_type in (ProxyType.SHADOWSOCKS, "ss", "shadowsocks") or (
+            isinstance(raw_type, str) and raw_type.lower() in {"ss", "shadowsocks"}
+        )
+        if is_ss:
+            from .shadowsocks_relay import SS_CIPHER_ALIASES
 
+            if not updated.get("method") and updated.get("username"):
+                updated["method"] = updated.pop("username")
+                updated["username"] = None
+            if isinstance(updated.get("method"), str):
+                cleaned = updated["method"].strip().lower()
+                updated["method"] = SS_CIPHER_ALIASES.get(cleaned, cleaned) or None
+        return updated
+
+    def validate_authentication(self) -> None:
+        from .shadowsocks_relay import validate_shadowsocks_settings
+        from .socks_relay import validate_credentials
+        from .trojan_relay import validate_trojan_settings
+
+        if self.type == ProxyType.SHADOWSOCKS:
+            validate_shadowsocks_settings(self.method, self.password)
+            return
+        if self.type == ProxyType.TROJAN:
+            if self.username or self.method:
+                raise ValueError("Trojan uses a password only; remove the username and method.")
+            validate_trojan_settings(self.server, self.password)
+            return
         if self.type == ProxyType.SOCKS4 and (self.username or self.password):
             raise ValueError(
                 "SOCKS4 username/password authentication is unsupported. Use SOCKS5 instead."
@@ -107,6 +143,16 @@ class ProxyConfig(BaseModel):
         """Convert to the proxy dict Camoufox/Playwright expects."""
         self.validate_authentication()
         config = {"server": f"{self.type.value}://{self.server}"}
+        if self.type == ProxyType.SHADOWSOCKS:
+            if self.method:
+                config["method"] = self.method
+            if self.password:
+                config["password"] = self.password
+            return config
+        if self.type == ProxyType.TROJAN:
+            if self.password:
+                config["password"] = self.password
+            return config
         if self.username:
             config["username"] = self.username
         if self.password:
@@ -144,6 +190,7 @@ class BrowserSettings(BaseModel):
 
     # Geolocation
     geolocation: dict[str, float] | None = None
+    postal_code: str | None = None
 
     # WebRTC
     webrtc_mode: WebRTCMode = WebRTCMode.REPLACE
@@ -171,21 +218,21 @@ class BrowserSettings(BaseModel):
 
     def has_geography(self) -> bool:
         """Whether this profile states where it is instead of following its proxy."""
-        return bool(self.timezone or self.geolocation)
+        return bool(self.timezone or self.geolocation or self.postal_code)
 
     def clear_geography(self) -> bool:
         """Drop the stated location so the proxy's exit address supplies it again.
 
-        Only the two fields Camoufox derives from that address. Languages and
-        locale are left alone: they are not geography — Camoufox applies them
-        after its IP lookup regardless, and an English browser is unremarkable
-        from any country — so clearing them would change the profile's identity
-        rather than free it to follow the proxy.
+        Only the fields tied to geography. Languages and locale are left alone:
+        Camoufox applies them after its IP lookup regardless, and an English
+        browser is unremarkable from any country — so clearing them would change
+        the profile's identity rather than free it to follow the proxy.
         """
         if not self.has_geography():
             return False
         self.timezone = None
         self.geolocation = None
+        self.postal_code = None
         return True
 
     def to_camoufox_config(self) -> dict[str, Any]:
@@ -247,6 +294,8 @@ class ProxyCheckRecord(BaseModel):
     ip: str | None = None
     country: str | None = None
     timezone: str | None = None
+    postal_code: str | None = None
+    languages: list[str] | None = None
     findings: list[ProxyCheckFinding] = Field(default_factory=list)
 
 

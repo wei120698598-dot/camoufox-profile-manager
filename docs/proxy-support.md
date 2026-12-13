@@ -16,6 +16,15 @@ below before publishing installers.
 | SOCKS4 | None; empty USERID | Proxy resolves names using SOCKS4a | Yes | Unsupported, fails closed | Session-owned SOCKS5-to-SOCKS4a relay |
 | SOCKS5 | None | Remote | Yes | Protocol supports it; local transport/wire tests | Native browser SOCKS5 with remote DNS forced |
 | SOCKS5 | Username/password, each 1–255 UTF-8 bytes | Remote | Yes | Protocol supports it; local transport/wire tests | Session-owned authenticated SOCKS5 relay by default, or native authentication on a supported build |
+| Shadowsocks (`ss`) | Cipher method and password | Remote | Yes | Local transport/wire tests | Session-owned SOCKS5-to-Shadowsocks relay |
+| Trojan | Password only | Remote | Yes | Local TLS transport/wire tests | Session-owned SOCKS5-to-Trojan-over-TLS relay |
+
+Trojan and Shadowsocks use a session-owned loopback SOCKS5 listener because
+browsers cannot speak those protocols directly. For Trojan the TLS peer is the
+proxy itself: certificate validation is always on, ALPN is fixed to
+`h2,http/1.1`, and SNI is the server hostname. A node requesting
+`skip-cert-verify` is refused; `udp: true` is ignored because this manager does
+not tunnel UDP.
 
 The proxy server's own hostname still needs resolution on the manager's computer.
 Remote **destination** DNS does not turn a TCP proxy into a system VPN. UDP,
@@ -36,6 +45,23 @@ https://user:password@proxy.example:443
 socks5h://user:p%40ss%3Aword@proxy.example:1080
 socks4a://proxy.example:1080
 socks5://[2001:db8::1]:1080
+ss://aes-256-gcm:secret@proxy.example:8388
+trojan://password@proxy.example:443
+```
+
+Trojan nodes can also be pasted as a Clash YAML node or a `proxies:` list in
+Import:
+
+```yaml
+name: example-node
+type: trojan
+server: proxy.example
+port: 443
+password: password
+alpn:
+  - h2
+  - http/1.1
+udp: true
 ```
 
 Username/password values are preserved literally, including leading/trailing

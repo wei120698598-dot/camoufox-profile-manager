@@ -9,6 +9,7 @@ from loguru import logger
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .models import BrowserSettings, Profile, WebRTCMode
@@ -42,7 +43,7 @@ class ExcelManager:
             ("hardware_concurrency", "CPU cores", "Number of cores (1-32)"),
             ("device_memory", "Device memory", "Memory in GB (1-128)"),
             ("max_touch_points", "Touch points", "Number of touch points (0-10)"),
-            ("proxy_type", "Proxy type", "http, https, socks4, socks5 or empty"),
+            ("proxy_type", "Proxy type", "http, https, socks4, socks5, ss, trojan or empty"),
             ("proxy_server", "Proxy server", "host:port or empty"),
             ("proxy_username", "Proxy username", "Username or empty"),
             ("proxy_password", "Proxy password", "Password or empty"),
@@ -51,6 +52,8 @@ class ExcelManager:
             ("geo_longitude", "Longitude", "Longitude coordinate (-180 to 180)"),
             ("geo_accuracy", "Geolocation accuracy", "Accuracy in meters (1-10000)"),
             ("notes", "Notes", "Additional information about the profile"),
+            ("postal_code", "Postal code", "Postal or ZIP code (e.g. 10001 or 100-0001)"),
+            ("proxy_method", "Proxy method", "Shadowsocks cipher (e.g. aes-256-gcm) or empty"),
         ]
 
     async def export_profiles_to_excel(self, profiles: list[Profile] | None = None) -> bytes:
@@ -144,6 +147,7 @@ class ExcelManager:
             "proxy_server": proxy.server if proxy else "",
             "proxy_username": proxy.username if proxy else "",
             "proxy_password": proxy.password if proxy else "",
+            "proxy_method": proxy.method or "" if proxy else "",
             "geo_mode": "manual" if browser_settings.geolocation else "auto",
             "geo_latitude": browser_settings.geolocation.get("lat", "")
             if browser_settings.geolocation
@@ -155,6 +159,7 @@ class ExcelManager:
             if browser_settings.geolocation
             else "",
             "notes": profile.notes or "",
+            "postal_code": browser_settings.postal_code or "",
         }
 
         # Write the values into the row
@@ -190,16 +195,22 @@ class ExcelManager:
         bool_validation.add(f"M2:O{max_row}")  # Canvas, WebGL, Audio noise
 
         # Proxy type validation
+        proxy_col = get_column_letter(
+            next(i for i, (field, _, _) in enumerate(self.columns, 1) if field == "proxy_type")
+        )
         proxy_validation = DataValidation(
-            type="list", formula1='"http,https,socks4,socks5"', allow_blank=True
+            type="list", formula1='"http,https,socks4,socks5,ss,trojan"', allow_blank=True
         )
         ws.add_data_validation(proxy_validation)
-        proxy_validation.add(f"S2:S{max_row}")
+        proxy_validation.add(f"{proxy_col}2:{proxy_col}{max_row}")
 
         # Geolocation mode validation
+        geo_col = get_column_letter(
+            next(i for i, (field, _, _) in enumerate(self.columns, 1) if field == "geo_mode")
+        )
         geo_validation = DataValidation(type="list", formula1='"auto,manual"', allow_blank=True)
         ws.add_data_validation(geo_validation)
-        geo_validation.add(f"W2:W{max_row}")
+        geo_validation.add(f"{geo_col}2:{geo_col}{max_row}")
 
     async def import_profiles_from_excel(self, excel_data: bytes) -> dict[str, Any]:
         """Import profiles from an Excel file."""
@@ -366,6 +377,7 @@ class ExcelManager:
             if row_data["max_touch_points"]
             else 0,
             geolocation=geolocation,
+            postal_code=row_data["postal_code"] or None,
         )
 
     def _create_proxy_config(self, row_data: dict[str, str]) -> dict[str, Any] | None:
@@ -378,4 +390,5 @@ class ExcelManager:
             "server": row_data["proxy_server"],
             "username": row_data["proxy_username"] or None,
             "password": row_data["proxy_password"] or None,
+            "method": row_data["proxy_method"] or None,
         }

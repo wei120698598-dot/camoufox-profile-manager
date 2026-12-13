@@ -50,9 +50,9 @@ creating the profile through the UI instead.
 | CPU cores | Reported as `navigator.hardwareConcurrency`. |
 | Device memory | Stored; not all values map onto Camoufox. |
 | Touch points | Stored; nonzero overrides are forwarded, but page-visible behavior is unverified on 0.5.8 / beta.36. Camoufox 152 ignoring it is a historical observation — see [profile-settings.md](profile-settings.md#known-limitations). |
-| Proxy type | `http`, `https`, `socks4`, `socks5`. |
+| Proxy type | `http`, `https`, `socks4`, `socks5`, `ss`, `trojan`. |
 | Proxy server | `host:port`. |
-| Proxy username / Proxy password | Supported with HTTP/HTTPS and SOCKS5; SOCKS4 credentials are unsupported. |
+| Proxy username / Proxy password | Supported with HTTP/HTTPS and SOCKS5; SOCKS4 credentials are unsupported. Shadowsocks and Trojan use `Proxy method` (cipher for SS) and `Proxy password` only. |
 | Geolocation mode | `auto` follows the proxy IP; `manual` uses the coordinates below. |
 | Latitude / Longitude / Geolocation accuracy | Used when the mode is `manual`. |
 | Notes | Free text. |

@@ -318,3 +318,76 @@ async def test_assignment_does_not_use_another_holders_replaced_lease(inventory,
     assert result["assigned"] == [] and result["skipped"][0]["id"] == profile.id
     assert (await inventory.storage.get_profile(profile.id)).proxy is None
     assert (await inventory.storage.get_lease(profile.id))[0] == "new-browser-holder"
+
+
+@pytest.mark.asyncio
+async def test_shadowsocks_inventory_lifecycle_and_assignment(inventory):
+    created = await inventory.create(
+        {
+            "name": "Tokyo SS",
+            "type": "ss",
+            "server": "jp.example:8388",
+            "method": "aes-256-gcm",
+            "password": SECRET,
+            "country": "JP",
+        }
+    )
+    assert created["type"] == "ss"
+    assert created["method"] == "aes-256-gcm"
+    assert created["username"] is None
+    assert created["has_password"] is True
+    assert SECRET not in str(created)
+
+    updated = await inventory.update(
+        created["id"],
+        {"method": "chacha20-poly1305"},
+        created["row_version"],
+    )
+    assert updated["method"] == "chacha20-ietf-poly1305"
+
+    profile = await inventory.manager.create_profile("ss-target", generate_fingerprint=False)
+    assigned = await inventory.assign(
+        created["id"], [{"id": profile.id, "row_version": 0}], updated["row_version"]
+    )
+    assert assigned["assigned"] == [profile.id]
+    loaded = await inventory.storage.get_profile(profile.id)
+    assert loaded is not None and loaded.proxy is not None
+    assert loaded.proxy.type.value == "ss"
+    assert loaded.proxy.method == "chacha20-ietf-poly1305"
+    assert loaded.proxy.password == SECRET
+
+
+@pytest.mark.asyncio
+async def test_trojan_inventory_lifecycle_and_assignment(inventory):
+    created = await inventory.create(
+        {
+            "name": "OS Trojan",
+            "type": "trojan",
+            "server": "os.example:443",
+            "password": SECRET,
+            "country": "JP",
+        }
+    )
+    assert created["type"] == "trojan"
+    assert created["username"] is None
+    assert created["method"] is None
+    assert created["has_password"] is True
+    assert SECRET not in str(created)
+
+    updated = await inventory.update(
+        created["id"], {"server": "os2.example:443"}, created["row_version"]
+    )
+    assert updated["server"] == "os2.example:443"
+
+    with pytest.raises(ValueError, match="Trojan requires a password"):
+        await inventory.update(created["id"], {"password": None}, updated["row_version"])
+
+    profile = await inventory.manager.create_profile("trojan-target", generate_fingerprint=False)
+    assigned = await inventory.assign(
+        created["id"], [{"id": profile.id, "row_version": 0}], updated["row_version"]
+    )
+    assert assigned["assigned"] == [profile.id]
+    loaded = await inventory.storage.get_profile(profile.id)
+    assert loaded is not None and loaded.proxy is not None
+    assert loaded.proxy.type.value == "trojan"
+    assert loaded.proxy.password == SECRET

@@ -10,6 +10,12 @@ import random
 from typing import Any
 
 from .models import BrowserSettings
+from .region_geo import (
+    REGION_ALIASES,
+    REGION_DEFAULTS,
+    get_region_defaults,
+    normalize_country_code,
+)
 
 
 class FingerprintGenerator:
@@ -23,55 +29,32 @@ class FingerprintGenerator:
             "linux": ["1920x1080", "1366x768", "1280x1024", "1600x900", "1440x900", "2560x1440"],
         }
 
-        # Language sets per region.
-        self.language_sets = {
-            "us": ["en-US", "en"],
-            "uk": ["en-GB", "en"],
-            "russia": ["ru-RU", "ru", "en-US"],
-            "germany": ["de-DE", "de", "en"],
-            "france": ["fr-FR", "fr", "en"],
-            "spain": ["es-ES", "es", "en"],
-            "italy": ["it-IT", "it", "en"],
-            "china": ["zh-CN", "zh", "en"],
-            "japan": ["ja-JP", "ja", "en"],
-        }
-
-        # Locale per region.
-        self.locale_map = {
-            "us": "en_US",
-            "uk": "en_GB",
-            "russia": "ru_RU",
-            "germany": "de_DE",
-            "france": "fr_FR",
-            "spain": "es_ES",
-            "italy": "it_IT",
-            "china": "zh_CN",
-            "japan": "ja_JP",
-        }
-
-        self.timezone_map = {
-            "us": "America/New_York",
-            "uk": "Europe/London",
-            "russia": "Europe/Moscow",
-            "germany": "Europe/Berlin",
-            "france": "Europe/Paris",
-            "spain": "Europe/Madrid",
-            "italy": "Europe/Rome",
-            "china": "Asia/Shanghai",
-            "japan": "Asia/Tokyo",
-        }
-
-        self.coords_map = {
-            "us": {"lat": 40.7128, "lon": -74.0060},
-            "uk": {"lat": 51.5074, "lon": -0.1278},
-            "russia": {"lat": 55.7558, "lon": 37.6176},
-            "germany": {"lat": 52.5200, "lon": 13.4050},
-            "france": {"lat": 48.8566, "lon": 2.3522},
-            "spain": {"lat": 40.4168, "lon": -3.7038},
-            "italy": {"lat": 41.9028, "lon": 12.4964},
-            "china": {"lat": 31.2304, "lon": 121.4737},
-            "japan": {"lat": 35.6762, "lon": 139.6503},
-        }
+        # Derived from region_geo so both legacy region names ("us", "uk", "japan")
+        # and ISO country codes ("JP", "HK", "SG", "KR", "US", "CN") stay in sync.
+        self.language_sets: dict[str, list[str]] = {}
+        self.locale_map: dict[str, str] = {}
+        self.timezone_map: dict[str, str] = {}
+        self.coords_map: dict[str, dict[str, float]] = {}
+        self.postal_map: dict[str, str] = {}
+        for code, defaults in REGION_DEFAULTS.items():
+            for key in (code, code.lower()):
+                self.language_sets[key] = list(defaults.languages)
+                self.locale_map[key] = defaults.locale
+                self.timezone_map[key] = defaults.timezone
+                self.coords_map[key] = {"lat": defaults.latitude, "lon": defaults.longitude}
+                self.postal_map[key] = defaults.postal_code
+        for alias, code in REGION_ALIASES.items():
+            alias_defaults = REGION_DEFAULTS.get(code)
+            if alias_defaults is None:
+                continue
+            self.language_sets[alias] = list(alias_defaults.languages)
+            self.locale_map[alias] = alias_defaults.locale
+            self.timezone_map[alias] = alias_defaults.timezone
+            self.coords_map[alias] = {
+                "lat": alias_defaults.latitude,
+                "lon": alias_defaults.longitude,
+            }
+            self.postal_map[alias] = alias_defaults.postal_code
 
         # Realistic (cores, memory GB) hardware pairs.
         self.hardware_specs = [
@@ -111,10 +94,21 @@ class FingerprintGenerator:
             max_touch_points=0,  # desktop operating systems only
         )
         if region:
-            settings.languages = self.language_sets.get(region, ["en-US", "en"])
-            settings.locale = self.locale_map.get(region, "en_US")
-            settings.timezone = self.timezone_map.get(region, "UTC")
-            settings.geolocation = self._geolocation_for_region(region)
+            defaults = get_region_defaults(region)
+            if defaults:
+                settings.languages = list(defaults.languages)
+                settings.locale = defaults.locale
+                settings.timezone = defaults.timezone
+                settings.postal_code = defaults.postal_code
+                settings.geolocation = self._geolocation_for_region(
+                    normalize_country_code(region) or region
+                )
+            else:
+                settings.languages = self.language_sets.get(region, ["en-US", "en"])
+                settings.locale = self.locale_map.get(region, "en_US")
+                settings.timezone = self.timezone_map.get(region, "UTC")
+                settings.postal_code = self.postal_map.get(region)
+                settings.geolocation = self._geolocation_for_region(region)
         return settings
 
     async def reset_fingerprint(self, profile_id: str) -> BrowserSettings:

@@ -23,6 +23,7 @@ export interface BrowserSettings {
   languages?: string[]
   timezone?: string | null
   locale?: string | null
+  postal_code?: string | null
   window_width?: number | null
   window_height?: number | null
   geolocation?: {
@@ -48,6 +49,7 @@ export interface ProxyConfig {
   server?: string
   username?: string | null
   password?: string | null
+  method?: string | null
   country?: string | null
 }
 
@@ -249,6 +251,8 @@ export interface ProxyCheck {
   error: string | null
   latency_ms: number | null
   location: ProxyLocation | null
+  postal_code?: string | null
+  languages?: string[] | null
   findings: ProxyFinding[]
   /** Null when checking a proxy that is not saved yet, which is recorded nowhere. */
   checked_at: string | null
@@ -263,6 +267,8 @@ export interface ProxyCheckRecord {
   ip: string | null
   country: string | null
   timezone: string | null
+  postal_code?: string | null
+  languages?: string[] | null
   findings: ProxyFinding[]
 }
 
@@ -273,6 +279,7 @@ export interface LibraryProxy {
   type: string
   server: string
   username: string | null
+  method?: string | null
   country: string | null
   has_password: boolean
   row_version: number
@@ -824,7 +831,7 @@ export const systemAPI = {
 /** Whether a profile states where it is instead of letting its proxy say. */
 export function hasGeography(profile: Profile): boolean {
   const bs = profile.browser_settings ?? {}
-  return Boolean(bs.timezone || bs.geolocation)
+  return Boolean(bs.timezone || bs.geolocation || bs.postal_code)
 }
 
 export function formatProxyString(proxy?: ProxyConfig | null): string {
@@ -856,7 +863,8 @@ export function readProxyCheck(check: ProxyCheckRecord, locale: Locale = 'en'): 
     check.reachable ? t('Proxy answered') : t('Proxy did not answer'),
     check.error ? t(check.error) : null,
     check.ip,
-    [check.country, check.timezone].filter(Boolean).join(' · ') || null,
+    [check.country, check.timezone, check.postal_code].filter(Boolean).join(' · ') || null,
+    check.languages?.length ? check.languages.join(', ') : null,
     check.latency_ms !== null ? `${check.latency_ms} ms` : null,
     ...check.findings.map((finding) => translateProxyDiagnostic(finding.message, t)),
     t('Checked {time}', { time: formatLastUsed(check.checked_at, locale).toLowerCase() }),

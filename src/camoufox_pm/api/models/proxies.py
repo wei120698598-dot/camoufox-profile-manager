@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from camoufox_pm.core.models import ProxyCheckRecord, ProxyType
 from camoufox_pm.core.proxy_import import normalize_proxy_server
+from camoufox_pm.core.shadowsocks_relay import validate_shadowsocks_settings
 
 from .system import ApiResponse
 
@@ -19,6 +20,7 @@ class ProxyCreateRequest(BaseModel):
     password: str | None = Field(
         None, max_length=4096, repr=False, json_schema_extra={"writeOnly": True}
     )
+    method: str | None = Field(None, max_length=64)
     country: str | None = Field(None, max_length=64)
 
     @field_validator("username", "password")
@@ -27,6 +29,14 @@ class ProxyCreateRequest(BaseModel):
         if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("Credentials cannot contain control characters")
         return value or None
+
+    @field_validator("method")
+    @classmethod
+    def normalize_method(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        return cleaned or None
 
     @field_validator("server")
     @classmethod
@@ -42,6 +52,17 @@ class ProxyCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def paired_credentials(self):
+        if self.type == ProxyType.SHADOWSOCKS:
+            if not self.method and self.username:
+                self.method = self.username.strip().lower()
+                self.username = None
+            canonical, _ = validate_shadowsocks_settings(self.method, self.password)
+            self.method = canonical
+            return self
+        if self.type == ProxyType.TROJAN:
+            self.username = None
+            self.method = None
+            return self
         if self.password and not self.username:
             raise ValueError("A proxy password requires a username")
         return self
@@ -57,6 +78,7 @@ class ProxyUpdateRequest(BaseModel):
     password: str | None = Field(
         None, max_length=4096, repr=False, json_schema_extra={"writeOnly": True}
     )
+    method: str | None = Field(None, max_length=64)
     country: str | None = Field(None, max_length=64)
 
     @field_validator("username", "password")
@@ -65,6 +87,14 @@ class ProxyUpdateRequest(BaseModel):
         if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
             raise ValueError("Credentials cannot contain control characters")
         return value or None
+
+    @field_validator("method")
+    @classmethod
+    def normalize_method(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        return cleaned or None
 
     @field_validator("server")
     @classmethod
@@ -92,6 +122,7 @@ class ProxyResponse(BaseModel):
     type: ProxyType
     server: str
     username: str | None
+    method: str | None = None
     country: str | None
     has_password: bool
     row_version: int

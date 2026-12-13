@@ -402,6 +402,8 @@ export default function ProfilesPage() {
         ip: result.location?.ip ?? null,
         country: result.location?.country ?? null,
         timezone: result.location?.timezone ?? null,
+        postal_code: result.postal_code ?? null,
+        languages: result.languages ?? null,
         findings: result.findings,
       }
       setProfiles((current) =>

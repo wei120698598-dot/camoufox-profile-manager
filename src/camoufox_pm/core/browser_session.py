@@ -31,7 +31,9 @@ from loguru import logger
 from ..config import get_settings
 from .action_sync import ActionRun, ActionSync, CaptureInput
 from .renderer_probe import configure_renderer_probe
+from .shadowsocks_relay import ShadowsocksRelay
 from .socks_relay import SocksRelay
+from .trojan_relay import TrojanRelay
 
 if TYPE_CHECKING:
     # Type-only: importing StorageManager at runtime would be a cycle, since
@@ -606,13 +608,23 @@ class BrowserSessionManager:
                             options["proxy"] = bare_proxy
                             options["executable_path"] = executable
                             auth_script = proxy_auth_init_script(credentials)
-                if server.startswith("socks4://") or (auth_socks5 and auth_script is None):
+                if server.startswith("ss://"):
+                    relay = ShadowsocksRelay(
+                        proxy["server"], proxy.get("method") or "", proxy.get("password") or ""
+                    )
+                    await relay.start()
+                    options["proxy"] = relay.browser_proxy
+                elif server.startswith("trojan://"):
+                    relay = TrojanRelay(proxy["server"], proxy.get("password"))
+                    await relay.start()
+                    options["proxy"] = relay.browser_proxy
+                elif server.startswith("socks4://") or (auth_socks5 and auth_script is None):
                     relay = SocksRelay(
                         proxy["server"], proxy.get("username"), proxy.get("password")
                     )
                     await relay.start()
                     options["proxy"] = relay.browser_proxy
-                if server.startswith(("socks4://", "socks5://")):
+                if server.startswith(("socks4://", "socks5://", "ss://", "trojan://")):
                     prefs = dict(options.get("firefox_user_prefs") or {})
                     prefs["network.proxy.socks_remote_dns"] = True
                     options["firefox_user_prefs"] = prefs

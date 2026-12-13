@@ -831,3 +831,44 @@ async def test_clearing_geography_rejects_an_empty_id(client):
     refused = await client.post("/api/v1/profiles/clear-geography", json={"profile_ids": [""]})
 
     assert refused.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_profile_auto_from_proxy_api_sets_timezone_language_and_postal(
+    client, monkeypatch
+):
+    from camoufox_pm.core import proxy_check
+    from camoufox_pm.core.proxy_check import ProxyCheckResult, ProxyLocation
+
+    async def fake_check(proxy, settings, *, timeout=10.0):
+        return ProxyCheckResult(
+            reachable=True,
+            latency_ms=15,
+            location=ProxyLocation(ip="203.0.113.10", country="JP", timezone="Asia/Tokyo"),
+            postal_code="100-0001",
+            languages=["ja-JP", "ja", "en"],
+        )
+
+    monkeypatch.setattr(proxy_check, "check", fake_check)
+    response = await client.post(
+        "/api/v1/profiles",
+        json={
+            "name": "auto-jp",
+            "auto_from_proxy": True,
+            "proxy_config": {
+                "type": "ss",
+                "server": "jp.example:8388",
+                "method": "aes-256-gcm",
+                "password": "node-password",
+            },
+        },
+    )
+    assert response.status_code == 201
+    body = response.json()
+    bs = body["browser_settings"]
+    assert bs["timezone"] == "Asia/Tokyo"
+    assert bs["languages"] == ["ja-JP", "ja", "en"]
+    assert bs["locale"] == "ja_JP"
+    assert bs["postal_code"] == "100-0001"
+    assert body["proxy_config"]["type"] == "ss"
+    assert body["proxy_config"]["method"] == "aes-256-gcm"

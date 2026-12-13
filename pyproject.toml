@@ -46,13 +46,14 @@ dependencies = [
     # Public trace events own orphaned SOCKS streams; upgrade with lifecycle tests.
     "httpcore==1.0.9",
     "packaging>=24.1",
+    # Clash-format Trojan proxy node import.
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
 updates = ["tuf>=7,<8"]
 chrome-migration = [
     "pycryptodome>=3.19",
-    "pyyaml>=6.0",
     # Windows App-Bound Encryption (v20) unwrap needs the DPAPI/token APIs.
     # Gated to Windows so a macOS/Linux install of the extra never pulls it in.
     "pywin32>=306; sys_platform == 'win32'",

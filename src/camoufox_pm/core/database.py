@@ -114,6 +114,9 @@ class DatabaseManager:
         never touches existing rows.
         """
         added_columns = {
+            "proxy_inventory": [
+                ("method", "TEXT"),
+            ],
             "profiles": [
                 ("fingerprint", "TEXT"),
                 ("proxy_check", "TEXT"),
@@ -159,6 +162,7 @@ class DatabaseManager:
                 server TEXT NOT NULL,
                 username TEXT,
                 password TEXT,
+                method TEXT,
                 country TEXT,
                 row_version BIGINT NOT NULL DEFAULT 0,
                 last_check TEXT,

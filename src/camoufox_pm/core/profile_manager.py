@@ -29,6 +29,7 @@ from .models import (
     normalize_tags,
 )
 from .profile_operations import profile_data_path, profile_operation, run_file_operation
+from .region_geo import get_region_defaults, locale_for_languages
 from .sync_guard import guard_profile, sync_mutation, sync_mutation_guard
 
 if TYPE_CHECKING:
@@ -63,6 +64,46 @@ class ProfileManager:
         self.browser_sessions.start_heartbeat()
         logger.info("ProfileManager initialized")
 
+    async def _apply_geo_from_proxy(
+        self, profile: Profile, explicit_keys: set[str] | None = None
+    ) -> None:
+        """Populate timezone, languages, locale, and postal_code from the proxy's exit IP."""
+        if profile.proxy is None:
+            return
+        locked = explicit_keys or set()
+        if {"timezone", "languages", "postal_code"}.issubset(locked):
+            return
+
+        check_result = await proxy_check.check(profile.proxy, profile.browser_settings)
+        loc = check_result.location
+        if check_result.reachable and loc is not None and (loc.country or loc.timezone):
+            if "timezone" not in locked and loc.timezone:
+                profile.browser_settings.timezone = loc.timezone
+            if "languages" not in locked and check_result.languages:
+                profile.browser_settings.languages = list(check_result.languages)
+            if "locale" not in locked and (check_result.languages or loc.country):
+                profile.browser_settings.locale = locale_for_languages(
+                    profile.browser_settings.languages, loc.country
+                )
+            if "postal_code" not in locked and check_result.postal_code:
+                profile.browser_settings.postal_code = check_result.postal_code
+            check_result.findings = proxy_check.compare(profile.browser_settings, loc)
+            profile.proxy_check = proxy_check.record(check_result)
+            return
+
+        profile.proxy_check = proxy_check.record(check_result)
+        if profile.proxy.country:
+            defaults = get_region_defaults(profile.proxy.country)
+            if defaults:
+                if "timezone" not in locked:
+                    profile.browser_settings.timezone = defaults.timezone
+                if "languages" not in locked:
+                    profile.browser_settings.languages = list(defaults.languages)
+                if "locale" not in locked:
+                    profile.browser_settings.locale = defaults.locale
+                if "postal_code" not in locked:
+                    profile.browser_settings.postal_code = defaults.postal_code
+
     async def create_profile(
         self,
         name: str,
@@ -74,6 +115,7 @@ class ProfileManager:
         fingerprint_preset: str | None = None,
         status: ProfileStatus | str | None = None,
         tags: list[str] | None = None,
+        auto_from_proxy: bool = False,
     ) -> Profile:
         """Create a new profile.
 
@@ -120,6 +162,14 @@ class ProfileManager:
 
             profile.proxy = ProxyConfig(**proxy_config)
             profile.proxy.validate_authentication()
+
+        if auto_from_proxy and profile.proxy is not None:
+            explicit_keys = (
+                {k for k, v in browser_settings.items() if v is not None and v != "" and v != []}
+                if isinstance(browser_settings, dict)
+                else set()
+            )
+            await self._apply_geo_from_proxy(profile, explicit_keys)
 
         # Building launch options for a preset reads the profile's storage path.
         # Assign the managed path first, so that lookup cannot cache the model's
@@ -215,6 +265,7 @@ class ProfileManager:
         profile_id: str,
         updates: dict[str, Any],
         expected_row_version: int | None = None,
+        auto_from_proxy: bool = False,
     ) -> Profile | None:
         """Update a profile, refusing to overwrite a save we did not see.
 
@@ -286,6 +337,15 @@ class ProfileManager:
         if "proxy_config" in updates or "proxy" in updates:
             if profile.proxy != proxy_before:
                 profile.proxy_check = None
+
+        if auto_from_proxy and profile.proxy is not None:
+            raw_bs = updates.get("browser_settings")
+            explicit_keys = (
+                {k for k, v in raw_bs.items() if v is not None and v != "" and v != []}
+                if isinstance(raw_bs, dict)
+                else set()
+            )
+            await self._apply_geo_from_proxy(profile, explicit_keys)
 
         # Changing the OS of a pinned profile is not refused: the setting is not
         # what a page sees while a pin exists, so nothing breaks, and refusing

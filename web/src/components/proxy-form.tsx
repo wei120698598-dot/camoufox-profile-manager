@@ -4,7 +4,13 @@ import { useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
 import { Modal } from '@/components/modal'
-import { proxyAuthenticationError } from '@/lib/proxy-auth'
+import {
+  SHADOWSOCKS_METHODS,
+  normalizeShadowsocksMethod,
+  parseShadowsocksUrl,
+  parseTrojanUrl,
+  proxyAuthenticationError,
+} from '@/lib/proxy-auth'
 import { ProxyProtocolHelp } from '@/components/proxy-protocol-help'
 import { isStaleWrite, proxiesAPI, type LibraryProxy } from '@/lib/api'
 
@@ -19,6 +25,7 @@ export function ProxyForm({ proxy, onClose, onSaved, onReload }: {
   const [type, setType] = useState(proxy?.type ?? 'http')
   const [server, setServer] = useState(proxy?.server ?? '')
   const [username, setUsername] = useState(proxy?.username ?? '')
+  const [method, setMethod] = useState(proxy?.method ?? 'aes-256-gcm')
   const [password, setPassword] = useState('')
   const [clearPassword, setClearPassword] = useState(false)
   const [country, setCountry] = useState(proxy?.country ?? '')
@@ -26,16 +33,50 @@ export function ProxyForm({ proxy, onClose, onSaved, onReload }: {
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
 
-  const authenticationError = proxyAuthenticationError(type, username, clearPassword ? '' : password, !!(proxy?.has_password && !clearPassword))
+  const authenticationError = proxyAuthenticationError(
+    type,
+    username,
+    clearPassword ? '' : password,
+    !!(proxy?.has_password && !clearPassword),
+    method,
+  )
+
+  function handleServerChange(value: string) {
+    const trojan = parseTrojanUrl(value)
+    if (trojan) {
+      setType('trojan')
+      setServer(trojan.server)
+      setPassword(trojan.password)
+      setClearPassword(false)
+      return
+    }
+    const parsed = parseShadowsocksUrl(value)
+    if (parsed) {
+      setType('ss')
+      setServer(parsed.server)
+      setMethod(parsed.method)
+      setPassword(parsed.password)
+      setClearPassword(false)
+      return
+    }
+    setServer(value)
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault()
     if (saving) return
     if (authenticationError) { setError(t(authenticationError)); return }
     if (!name.trim() || !server.trim()) { setError(t('Enter a name and proxy server.')); return }
-    if ((password || (proxy?.has_password && !clearPassword)) && !username) { setError(t('A password requires a username. Enter a username or remove the stored password.')); return }
+    if (type !== 'ss' && type !== 'trojan' && (password || (proxy?.has_password && !clearPassword)) && !username) { setError(t('A password requires a username. Enter a username or remove the stored password.')); return }
     setSaving(true); setError(null); setStale(false)
-    const data: Record<string, unknown> = { name: name.trim(), type, server: server.trim(), username: username || null, country: country.trim().toUpperCase() || null }
+    const data: Record<string, unknown> = {
+      name: name.trim(),
+      type,
+      server: server.trim(),
+      username: type === 'ss' || type === 'trojan' ? null : (username || null),
+      method: type === 'ss' ? (normalizeShadowsocksMethod(method) || null) : null,
+      country: country.trim().toUpperCase() || null,
+    }
     if (clearPassword) data.password = null
     else if (password) data.password = password
     if (proxy) data.row_version = proxy.row_version
@@ -56,17 +97,33 @@ export function ProxyForm({ proxy, onClose, onSaved, onReload }: {
     <form id="library-proxy-form" className="flex flex-col gap-4" onSubmit={save}>
       <p className="text-ink-dim">{t('Library changes apply only to future assignments. Profiles keep their current proxy settings until you explicitly assign again.')}</p>
       <div><label className="field-label" htmlFor="lp-name">{t('Name')}</label><input id="lp-name" className="field" value={name} onChange={event => setName(event.target.value)} maxLength={255} data-modal-autofocus required /></div>
-      <div className="grid grid-cols-[100px_1fr] gap-3">
-        <div><label className="field-label" htmlFor="lp-type">{t('Type')}</label><select id="lp-type" className="field" value={type} onChange={event => setType(event.target.value)} aria-describedby="lp-type-help"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks4">SOCKS4</option><option value="socks5">SOCKS5</option></select></div>
-        <div><label className="field-label" htmlFor="lp-server">{t('Server')}</label><input id="lp-server" className="field font-mono" value={server} onChange={event => setServer(event.target.value)} placeholder="host:port" maxLength={512} required autoComplete="off" aria-describedby="lp-server-help" /><p id="lp-server-help" className="mt-1 text-ink-dim">{t('Host and port only. Use brackets for IPv6: [::1]:8080.')}</p></div>
+      <div className="grid grid-cols-[120px_1fr] gap-3">
+        <div><label className="field-label" htmlFor="lp-type">{t('Type')}</label><select id="lp-type" className="field" value={type} onChange={event => setType(event.target.value)} aria-describedby="lp-type-help"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks4">SOCKS4</option><option value="socks5">SOCKS5</option><option value="ss">{t('Shadowsocks')}</option><option value="trojan">{t('Trojan')}</option></select></div>
+        <div><label className="field-label" htmlFor="lp-server">{t('Server')}</label><input id="lp-server" className="field font-mono" value={server} onChange={event => handleServerChange(event.target.value)} placeholder="host:port" maxLength={512} required autoComplete="off" aria-describedby="lp-server-help" /><p id="lp-server-help" className="mt-1 text-ink-dim">{type === 'ss' ? t('Host and port (or paste ss:// link). Use brackets for IPv6: [::1]:8388.') : type === 'trojan' ? t('Host and port (or paste trojan:// link). Use brackets for IPv6: [::1]:443.') : t('Host and port only. Use brackets for IPv6: [::1]:8080.')}</p></div>
       </div>
       <ProxyProtocolHelp type={type} id="lp-type-help" />
       <div className="grid grid-cols-2 gap-3">
-        <div><label className="field-label" htmlFor="lp-user">{t('Username')}</label><input id="lp-user" className="field" value={username} onChange={event => setUsername(event.target.value)} maxLength={255} autoComplete="off" /></div>
+        {type === 'ss' ? (
+          <div>
+            <label className="field-label" htmlFor="lp-method">{t('Encryption method')}</label>
+            <select id="lp-method" className="field font-mono" value={method} onChange={event => setMethod(event.target.value)}>
+              {!SHADOWSOCKS_METHODS.includes(method as (typeof SHADOWSOCKS_METHODS)[number]) && method && (
+                <option value={method}>{method}</option>
+              )}
+              {SHADOWSOCKS_METHODS.map((cipher) => (
+                <option key={cipher} value={cipher}>{cipher}</option>
+              ))}
+            </select>
+          </div>
+        ) : type === 'trojan' ? (
+          <div />
+        ) : (
+          <div><label className="field-label" htmlFor="lp-user">{t('Username')}</label><input id="lp-user" className="field" value={username} onChange={event => setUsername(event.target.value)} maxLength={255} autoComplete="off" /></div>
+        )}
         <div><label className="field-label" htmlFor="lp-country">{t('Country (optional)')}</label><input id="lp-country" className="field uppercase" value={country} onChange={event => setCountry(event.target.value)} maxLength={64} placeholder="DE" /></div>
       </div>
       <div>
-        <label className="field-label" htmlFor="lp-password">{proxy?.has_password ? t('Replace password') : t('Password (optional)')}</label>
+        <label className="field-label" htmlFor="lp-password">{proxy?.has_password ? t('Replace password') : type === 'ss' || type === 'trojan' ? t('Password') : t('Password (optional)')}</label>
         <input id="lp-password" className="field" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" maxLength={4096} disabled={clearPassword} aria-describedby="lp-password-help" />
         <p id="lp-password-help" className="mt-1 text-ink-dim">{proxy?.has_password ? t('A password is stored but never displayed. Leave this blank to keep it.') : t('Passwords require encryption to be configured on this instance.')}</p>
         {proxy?.has_password && <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={clearPassword} onChange={event => { setClearPassword(event.target.checked); setPassword('') }} />{t('Remove stored password')}</label>}

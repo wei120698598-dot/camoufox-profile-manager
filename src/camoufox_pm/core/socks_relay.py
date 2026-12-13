@@ -210,24 +210,31 @@ class SocksRelay:
                     pass
             # No error text is logged: SOCKS exceptions must not expose secrets.
         finally:
-            writer.close()
+            await self._cleanup_streams(writer, upstream_writer)
+
+    _read_socks_address = staticmethod(_address)
+
+    async def _cleanup_streams(
+        self, writer: asyncio.StreamWriter, upstream_writer: asyncio.StreamWriter | None
+    ) -> None:
+        writer.close()
+        if upstream_writer is not None:
+            upstream_writer.close()
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    writer.wait_closed(),
+                    *([upstream_writer.wait_closed()] if upstream_writer is not None else []),
+                    return_exceptions=True,
+                ),
+                1.0,
+            )
+        except asyncio.TimeoutError:
+            writer.transport.abort()
             if upstream_writer is not None:
-                upstream_writer.close()
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(
-                        writer.wait_closed(),
-                        *([upstream_writer.wait_closed()] if upstream_writer is not None else []),
-                        return_exceptions=True,
-                    ),
-                    1.0,
-                )
-            except asyncio.TimeoutError:
-                writer.transport.abort()
-                if upstream_writer is not None:
-                    upstream_writer.transport.abort()
-            finally:
-                self._writers.discard(writer)
+                upstream_writer.transport.abort()
+        finally:
+            self._writers.discard(writer)
 
     @staticmethod
     async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

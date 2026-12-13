@@ -29,6 +29,12 @@ class ProfileCreateRequest(BaseModel):
             "GET /api/v1/fingerprints/presets. Omit to generate a fingerprint instead."
         ),
     )
+    auto_from_proxy: bool = Field(
+        False,
+        description=(
+            "Resolve timezone, languages, locale, and postal code from the proxy's exit IP."
+        ),
+    )
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -63,6 +69,12 @@ class ProfileUpdateRequest(BaseModel):
     proxy_config: dict[str, Any] | None = Field(None)
     notes: str | None = Field(None, max_length=1000)
     tags: ProfileTags | None = None
+    auto_from_proxy: bool = Field(
+        False,
+        description=(
+            "Resolve timezone, languages, locale, and postal code from the proxy's exit IP."
+        ),
+    )
     row_version: int | None = Field(
         None,
         description=(
@@ -88,6 +100,7 @@ class ProfileUpdateRequest(BaseModel):
     )
     browser_timezone: str | None = Field(None, description="Timezone", deprecated=True)
     browser_locale: str | None = Field(None, description="Locale (en_US, ru_RU)", deprecated=True)
+    browser_postal_code: str | None = Field(None, description="Postal / ZIP code", deprecated=True)
     browser_webrtc_mode: str | None = Field(
         None, description="WebRTC mode (forward, replace, real, none)", deprecated=True
     )
@@ -434,6 +447,8 @@ class ProxyCheckResponse(BaseModel):
     error: str | None = None
     latency_ms: int | None = None
     location: ProxyLocationResponse | None = None
+    postal_code: str | None = None
+    languages: list[str] | None = None
     findings: list[ProxyFindingResponse] = Field(default_factory=list)
     checked_at: datetime | None = Field(
         None,
@@ -455,6 +470,8 @@ class ProxyCheckResponse(BaseModel):
             location=(
                 ProxyLocationResponse(**asdict(result.location)) if result.location else None
             ),
+            postal_code=result.postal_code,
+            languages=result.languages,
             findings=[ProxyFindingResponse(**asdict(f)) for f in result.findings],
         )
 

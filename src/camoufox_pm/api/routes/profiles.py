@@ -65,6 +65,7 @@ _FLATTENED_BROWSER_FIELDS = {
     "browser_languages": "languages",
     "browser_timezone": "timezone",
     "browser_locale": "locale",
+    "browser_postal_code": "postal_code",
     "browser_webrtc_mode": "webrtc_mode",
     "browser_canvas_noise": "canvas_noise",
     "browser_stable_canvas": "stable_canvas",
@@ -172,6 +173,7 @@ async def create_profile(request: ProfileCreateRequest):
             notes=request.notes,
             fingerprint_preset=request.fingerprint_preset,
             tags=request.tags,
+            auto_from_proxy=request.auto_from_proxy,
         )
 
         logger.info(f"Created profile: {profile.name} (ID: {profile.id})")
@@ -333,7 +335,10 @@ async def update_profile(profile_id: str, request: ProfileUpdateRequest):
 
         # Apply the update
         updated_profile = await profile_manager.update_profile(
-            profile_id, updates, expected_row_version=expected_row_version
+            profile_id,
+            updates,
+            expected_row_version=expected_row_version,
+            auto_from_proxy=bool(sent.get("auto_from_proxy")),
         )
 
         if not updated_profile:

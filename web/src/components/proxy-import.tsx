@@ -11,7 +11,10 @@ export function ProxyImport({ onClose, onImported }: { onClose: () => void; onIm
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ProxyImportResult | null>(null)
-  const lines = text.split(/\r?\n/).filter(line => line.trim()).length
+  const clashYaml = /(?:^|\s)proxies:/.test(text) || /type:\s*trojan\b/.test(text)
+  const lines = clashYaml
+    ? Math.max(1, (text.match(/type:\s*trojan\b/g) || []).length)
+    : text.split(/\r?\n/).filter(line => line.trim()).length
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     if (busy || !lines || lines > 100) return
@@ -32,8 +35,8 @@ export function ProxyImport({ onClose, onImported }: { onClose: () => void; onIm
     {!result && <button type="submit" form="proxy-import" className="btn btn-primary" disabled={busy || !lines || lines > 100}>{busy ? t('Importing…') : t('Import proxies')}</button>}
   </>}>
     {result ? <div><p role="status">{result.created.length === 1 ? t('1 proxy imported.') : t('{count} proxies imported.', { count: result.created.length })}</p>{result.skipped.length > 0 && <div className="mt-3"><p className="font-medium">{t('Skipped lines')}</p><ul className="mt-2 space-y-1 text-ink-dim">{result.skipped.map(item => <li key={item.line}>{t('Line {line}: {reason}', { line: item.line, reason: t(item.reason) })}</li>)}</ul></div>}<p className="mt-3 text-ink-dim">{t('Import text has been cleared. Check each proxy on demand before assigning it.')}</p></div> : <form id="proxy-import" onSubmit={submit} className="flex flex-col gap-3">
-      <label htmlFor="proxy-import-text" className="font-medium">{t('One proxy per line (up to 100)')}</label>
-      <p id="proxy-import-help" className="text-ink-dim">{t('Use http://user:password@host:port, https://host:port or socks5://host:port. Bare host:port uses HTTP; IPv6 addresses need brackets.')}</p>
+      <label htmlFor="proxy-import-text" className="font-medium">{t('One proxy per line or a Clash YAML proxies list (up to 100)')}</label>
+      <p id="proxy-import-help" className="text-ink-dim">{t('Use http://user:password@host:port, https://host:port, socks5://host:port, ss://method:password@host:port, trojan://password@host:port or a Clash YAML proxies list. Bare host:port uses HTTP; IPv6 addresses need brackets.')}</p>
       <textarea id="proxy-import-text" className="field resize-y font-mono" rows={8} maxLength={64000} value={text} onChange={event => setText(event.target.value)} spellCheck={false} autoComplete="off" aria-describedby="proxy-import-help proxy-import-count" data-modal-autofocus />
       <p className="text-ink-dim">{t('{count} / 64000 characters', { count: text.length })}</p>
       <p id="proxy-import-count" className={lines > 100 ? 'text-danger' : 'text-ink-dim'} role="status">{t('{count} / 100 lines', { count: lines })}</p>

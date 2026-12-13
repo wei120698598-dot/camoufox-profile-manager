@@ -44,7 +44,17 @@ from .models import (
     ProxyType,
 )
 from .proxy_import import normalize_proxy_server
+from .region_geo import (
+    ONLINE_GEO_TIMEOUT,
+    fetch_ip_geo_online,
+    is_public_routable_ip,
+    languages_for_country,
+    postal_code_for_location,
+    read_local_mmdb_extras,
+)
+from .shadowsocks_relay import ShadowsocksRelay, validate_shadowsocks_settings
 from .socks_relay import SocksRelay, validate_credentials
+from .trojan_relay import TrojanRelay, validate_trojan_settings
 
 # Three of the endpoints Camoufox asks for the exit address, so a check sees the
 # address the browser will. We make the request ourselves rather than calling
@@ -113,6 +123,8 @@ class ProxyCheckResult:
     error: str | None = None
     latency_ms: int | None = None
     location: ProxyLocation | None = None
+    postal_code: str | None = None
+    languages: list[str] | None = None
     findings: list[Finding] = field(default_factory=list)
 
 
@@ -130,6 +142,8 @@ def record(result: ProxyCheckResult, checked_at: datetime | None = None) -> Prox
         ip=result.location.ip if result.location else None,
         country=result.location.country if result.location else None,
         timezone=result.location.timezone if result.location else None,
+        postal_code=result.postal_code,
+        languages=result.languages,
         findings=[
             ProxyCheckFinding(level=f.level, field=f.field, message=f.message)
             for f in result.findings
@@ -145,6 +159,13 @@ def proxy_url(proxy: ProxyConfig) -> str:
     wrong place — which would silently fail the check *and* the lookup that
     keeps a launch from falling back to this computer's timezone.
     """
+    if proxy.type == ProxyType.SHADOWSOCKS:
+        return (
+            f"ss://{quote(proxy.method or '', safe='')}:"
+            f"{quote(proxy.password or '', safe='')}@{proxy.server}"
+        )
+    if proxy.type == ProxyType.TROJAN:
+        return f"trojan://{quote(proxy.password or '', safe='')}@{proxy.server}"
     credentials = ""
     if proxy.username:
         credentials = quote(proxy.username, safe="")
@@ -167,6 +188,18 @@ def preflight(proxy: ProxyConfig) -> list[Finding]:
                 "Use host:port or [IPv6]:port without a URL or credentials in Server.",
             )
         )
+    if proxy.type == ProxyType.SHADOWSOCKS:
+        try:
+            validate_shadowsocks_settings(proxy.method, proxy.password)
+        except ValueError as exc:
+            findings.append(Finding("error", "proxy", str(exc)))
+        return findings
+    if proxy.type == ProxyType.TROJAN:
+        try:
+            validate_trojan_settings(proxy.server, proxy.password)
+        except ValueError as exc:
+            findings.append(Finding("error", "proxy", str(exc)))
+        return findings
     if proxy.type == ProxyType.SOCKS4 and (proxy.username or proxy.password):
         findings.append(
             Finding(
@@ -349,6 +382,36 @@ async def _read_exit_address(
         return body.decode("ascii").strip()
 
 
+async def _open_proxy_url(
+    stack: AsyncExitStack, proxy: ProxyConfig | None, timeout: float
+) -> str | None:
+    if proxy is None:
+        return None
+    if proxy.type == ProxyType.SOCKS4:
+        relay = SocksRelay(f"socks4://{proxy.server}", negotiation_timeout=timeout)
+        stack.push_async_callback(relay.close)
+        await relay.start()
+        return relay.browser_proxy["server"]
+    if proxy.type == ProxyType.SHADOWSOCKS:
+        relay = ShadowsocksRelay(
+            f"ss://{proxy.server}",
+            proxy.method or "",
+            proxy.password or "",
+            negotiation_timeout=timeout,
+        )
+        stack.push_async_callback(relay.close)
+        await relay.start()
+        return relay.browser_proxy["server"]
+    if proxy.type == ProxyType.TROJAN:
+        relay = TrojanRelay(
+            f"trojan://{proxy.server}", proxy.password, negotiation_timeout=timeout
+        )
+        stack.push_async_callback(relay.close)
+        await relay.start()
+        return relay.browser_proxy["server"]
+    return proxy_url(proxy)
+
+
 async def resolve_exit_ip(
     proxy: ProxyConfig | None, timeout: float = DEFAULT_TIMEOUT
 ) -> tuple[str, int]:
@@ -359,7 +422,6 @@ async def resolve_exit_ip(
     rate-limit page can answer 200 with HTML, and that string must never reach a
     fingerprint key.
     """
-    url = proxy_url(proxy) if proxy else None
     last_error: Exception | None = None
     if proxy:
         try:
@@ -371,11 +433,7 @@ async def resolve_exit_ip(
             ) from None
 
     async with AsyncExitStack() as stack:
-        if proxy and proxy.type == ProxyType.SOCKS4:
-            relay = SocksRelay(f"socks4://{proxy.server}", negotiation_timeout=timeout)
-            stack.push_async_callback(relay.close)
-            await relay.start()
-            url = relay.browser_proxy["server"]
+        url = await _open_proxy_url(stack, proxy, timeout)
         streams: list[httpcore.AsyncNetworkStream] = []
 
         async def trace(event: str, info: dict[str, Any]) -> None:
@@ -451,7 +509,9 @@ def _readable(error: Exception | None, proxy_type: ProxyType | None = None) -> s
     ):
         return CERTIFICATE_ERROR
     if isinstance(error, httpx.UnsupportedProtocol):
-        return "This proxy protocol is not supported. Use HTTP, HTTPS, SOCKS4 or SOCKS5."
+        return (
+            "This proxy protocol is not supported. Use HTTP, HTTPS, SOCKS4, SOCKS5, SS or Trojan."
+        )
     return "Could not reach the internet through the proxy."
 
 
@@ -543,6 +603,54 @@ async def fill_what_geoip_would_have(proxy: ProxyConfig | None, options: dict[st
         logger.info(f"Timezone {location.timezone} taken from the exit address {ip}")
 
 
+async def _enrich_location(
+    ip: str,
+    location: ProxyLocation | None,
+    proxy: ProxyConfig | None,
+    timeout: float,
+) -> tuple[ProxyLocation | None, str | None, list[str] | None]:
+    """Attach city/postal_code and regional languages for an exit IP."""
+    extras = await asyncio.to_thread(read_local_mmdb_extras, ip)
+    postal_code: str | None = extras.get("postal_code")
+    city: str | None = extras.get("city")
+
+    if (location is None or postal_code is None) and is_public_routable_ip(ip):
+        geo_timeout = min(timeout, ONLINE_GEO_TIMEOUT)
+        online = await fetch_ip_geo_online(ip, timeout=geo_timeout)
+        if online is None and proxy is not None:
+            async with AsyncExitStack() as stack:
+                try:
+                    via = await _open_proxy_url(stack, proxy, geo_timeout)
+                    online = await fetch_ip_geo_online(ip, proxy_url=via, timeout=geo_timeout)
+                except Exception:
+                    online = None
+        if online:
+            if location is None and (online.get("country") or online.get("timezone")):
+                location = ProxyLocation(
+                    ip=ip,
+                    country=online.get("country"),
+                    timezone=online.get("timezone"),
+                    latitude=online.get("latitude"),
+                    longitude=online.get("longitude"),
+                )
+            postal_code = postal_code or online.get("postal_code")
+            city = city or online.get("city")
+
+    if location is None:
+        return None, None, None
+
+    if not postal_code:
+        postal_code = postal_code_for_location(
+            location.country,
+            location.timezone,
+            city=city,
+            latitude=location.latitude,
+            longitude=location.longitude,
+        )
+    languages = languages_for_country(location.country) if location.country else None
+    return location, postal_code, languages
+
+
 async def check(
     proxy: ProxyConfig | None,
     settings: BrowserSettings,
@@ -558,12 +666,18 @@ async def check(
     except ConnectionError as exc:
         return ProxyCheckResult(reachable=False, error=_readable(exc), findings=findings)
 
+    location: ProxyLocation | None = None
+    locate_error: LocationUnavailable | None = None
     try:
         # get_geolocation reads (and may download) the MaxMind database, so keep it
         # off the event loop.
         location = await asyncio.to_thread(locate, ip)
     except LocationUnavailable as exc:
-        logger.warning(f"Could not place {ip}: {exc}")
+        locate_error = exc
+
+    location, postal_code, languages = await _enrich_location(ip, location, proxy, timeout)
+    if location is None:
+        logger.warning(f"Could not place {ip}: {locate_error}")
         findings.append(
             Finding(
                 "info",
@@ -578,5 +692,10 @@ async def check(
 
     findings.extend(compare(settings, location))
     return ProxyCheckResult(
-        reachable=True, latency_ms=latency, location=location, findings=findings
+        reachable=True,
+        latency_ms=latency,
+        location=location,
+        postal_code=postal_code,
+        languages=languages,
+        findings=findings,
     )

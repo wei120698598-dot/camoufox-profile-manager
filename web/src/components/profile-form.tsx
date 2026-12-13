@@ -8,7 +8,13 @@ import { useI18n } from '@/components/i18n-provider'
 import type { Translator } from '@/lib/i18n'
 import { translateProxyDiagnostic } from '@/lib/diagnostics'
 import { Modal } from '@/components/modal'
-import { proxyAuthenticationError } from '@/lib/proxy-auth'
+import {
+  SHADOWSOCKS_METHODS,
+  normalizeShadowsocksMethod,
+  parseShadowsocksUrl,
+  parseTrojanUrl,
+  proxyAuthenticationError,
+} from '@/lib/proxy-auth'
 import { ProxyProtocolHelp } from '@/components/proxy-protocol-help'
 import { useToast } from '@/components/toast'
 import {
@@ -36,6 +42,7 @@ interface FormState {
   browserUi: 'desktop' | 'camoufox'
   timezone: string
   languages: string
+  postalCode: string
   hardwareConcurrency: string
   windowWidth: string
   windowHeight: string
@@ -47,7 +54,9 @@ interface FormState {
   proxyType: string
   proxyServer: string
   proxyUsername: string
+  proxyMethod: string
   proxyPassword: string
+  autoFromProxy: boolean
 }
 
 const EMPTY: FormState = {
@@ -62,6 +71,7 @@ const EMPTY: FormState = {
   browserUi: 'desktop',
   timezone: '',
   languages: '',
+  postalCode: '',
   hardwareConcurrency: '',
   windowWidth: '1280',
   windowHeight: '720',
@@ -73,7 +83,9 @@ const EMPTY: FormState = {
   proxyType: 'http',
   proxyServer: '',
   proxyUsername: '',
+  proxyMethod: 'aes-256-gcm',
   proxyPassword: '',
+  autoFromProxy: true,
 }
 
 function fromProfile(profile: Profile): FormState {
@@ -94,6 +106,7 @@ function fromProfile(profile: Profile): FormState {
     browserUi: bs.browser_ui ?? 'desktop',
     timezone: bs.timezone ?? '',
     languages: (bs.languages ?? []).join(', '),
+    postalCode: bs.postal_code ?? '',
     hardwareConcurrency: bs.hardware_concurrency ? String(bs.hardware_concurrency) : '',
     windowWidth: String(bs.window_width ?? 1280),
     windowHeight: String(bs.window_height ?? 720),
@@ -105,7 +118,9 @@ function fromProfile(profile: Profile): FormState {
     proxyType: proxy.type ?? 'http',
     proxyServer: proxy.server ?? '',
     proxyUsername: proxy.username ?? '',
+    proxyMethod: proxy.method ?? 'aes-256-gcm',
     proxyPassword: proxy.password ?? '',
+    autoFromProxy: false,
   }
 }
 
@@ -232,6 +247,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     const optional: [string, unknown][] = [
       ['timezone', form.timezone.trim() || null],
       ['languages', languages.length ? languages : null],
+      ['postal_code', form.postalCode.trim() || null],
       ['hardware_concurrency', form.hardwareConcurrency ? Number(form.hardwareConcurrency) : null],
     ]
     for (const [key, value] of optional) {
@@ -245,10 +261,59 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     return settings
   }
 
-  const authenticationError = canManageAccess && form.proxyServer.trim() ? proxyAuthenticationError(form.proxyType, form.proxyUsername, form.proxyPassword) : null
+  const authenticationError =
+    canManageAccess && form.proxyServer.trim()
+      ? proxyAuthenticationError(
+          form.proxyType,
+          form.proxyUsername,
+          form.proxyPassword,
+          false,
+          form.proxyMethod,
+        )
+      : null
+
+  function handleProxyServerChange(value: string) {
+    const trojan = parseTrojanUrl(value)
+    if (trojan) {
+      setForm((current) => ({
+        ...current,
+        proxyType: 'trojan',
+        proxyServer: trojan.server,
+        proxyPassword: trojan.password,
+      }))
+      return
+    }
+    const parsed = parseShadowsocksUrl(value)
+    if (parsed) {
+      setForm((current) => ({
+        ...current,
+        proxyType: 'ss',
+        proxyServer: parsed.server,
+        proxyMethod: parsed.method,
+        proxyPassword: parsed.password,
+      }))
+      return
+    }
+    set('proxyServer', value)
+  }
 
   function buildProxy() {
     if (!form.proxyServer.trim()) return null
+    if (form.proxyType === 'ss') {
+      return {
+        type: form.proxyType,
+        server: form.proxyServer.trim(),
+        method: normalizeShadowsocksMethod(form.proxyMethod) || undefined,
+        password: form.proxyPassword || undefined,
+      }
+    }
+    if (form.proxyType === 'trojan') {
+      return {
+        type: form.proxyType,
+        server: form.proxyServer.trim(),
+        password: form.proxyPassword || undefined,
+      }
+    }
     return {
       type: form.proxyType,
       server: form.proxyServer.trim(),
@@ -266,12 +331,21 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     setCheckingProxy(true)
     setProxyCheck(null)
     try {
-      setProxyCheck(
-        await profilesAPI.checkUnsavedProxy({
-          proxy_config: buildProxy(),
-          browser_settings: buildBrowserSettings(),
-        }),
-      )
+      const checked = await profilesAPI.checkUnsavedProxy({
+        proxy_config: buildProxy(),
+        browser_settings: buildBrowserSettings(),
+      })
+      setProxyCheck(checked)
+      if (checked.reachable && form.autoFromProxy) {
+        setForm((current) => ({
+          ...current,
+          timezone: checked.location?.timezone || current.timezone,
+          languages: checked.languages?.length
+            ? checked.languages.join(', ')
+            : current.languages,
+          postalCode: checked.postal_code || current.postalCode,
+        }))
+      }
     } catch (error) {
       toast('error', t('Could not check the proxy'), (error as Error).message)
     } finally {
@@ -293,18 +367,23 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     if (authenticationError) { toast('error', t(authenticationError)); return }
     setSaving(true)
     try {
+      const proxyConfig = buildProxy()
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
         tags: form.tags.split(',').map(tag => tag.trim()).filter(Boolean),
         group: form.group || null,
         notes: form.notes.trim() || null,
         browser_settings: buildBrowserSettings(),
-        proxy_config: buildProxy(),
+        proxy_config: proxyConfig,
+      }
+      if (canManageAccess && proxyConfig && form.autoFromProxy) {
+        payload.auto_from_proxy = true
       }
 
       if (!canManageAccess) {
         delete payload.proxy_config
         delete payload.group
+        delete payload.auto_from_proxy
       }
       if (isEdit) {
         payload.status = form.status
@@ -423,7 +502,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
     setClearingGeography(true)
     try {
       await profilesAPI.clearGeography([profile.id])
-      setForm((current) => ({ ...current, timezone: '', geoMode: 'auto', latitude: '', longitude: '' }))
+      setForm((current) => ({ ...current, timezone: '', postalCode: '', geoMode: 'auto', latitude: '', longitude: '' }))
       setStoredGeography(false)
       toast('ok', t('Timezone and coordinates cleared'), t('Both now follow the proxy.'))
       onSaved()
@@ -603,6 +682,8 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               <option value="https">HTTPS</option>
               <option value="socks4">SOCKS4</option>
               <option value="socks5">SOCKS5</option>
+              <option value="ss">{t('Shadowsocks')}</option>
+              <option value="trojan">{t('Trojan')}</option>
             </select>
           </div>
 
@@ -614,23 +695,48 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               id="pf-proxy-server"
               className="field font-mono"
               value={form.proxyServer}
-              onChange={(e) => set('proxyServer', e.target.value)}
-              placeholder={t('host:port')}
+              onChange={(e) => handleProxyServerChange(e.target.value)}
+              placeholder={form.proxyType === 'ss' ? 'host:port / ss://...' : form.proxyType === 'trojan' ? 'host:port / trojan://...' : t('host:port')}
             />
           </div>
 
-          <div>
-            <label className="field-label" htmlFor="pf-proxy-user">
-              {t('Username')}
-            </label>
-            <input
-              id="pf-proxy-user"
-              className="field"
-              value={form.proxyUsername}
-              onChange={(e) => set('proxyUsername', e.target.value)}
-              autoComplete="off"
-            />
-          </div>
+          {form.proxyType === 'ss' ? (
+            <div>
+              <label className="field-label" htmlFor="pf-proxy-method">
+                {t('Encryption method')}
+              </label>
+              <select
+                id="pf-proxy-method"
+                className="field font-mono"
+                value={form.proxyMethod}
+                onChange={(e) => set('proxyMethod', e.target.value)}
+              >
+                {!SHADOWSOCKS_METHODS.includes(form.proxyMethod as (typeof SHADOWSOCKS_METHODS)[number]) && form.proxyMethod && (
+                  <option value={form.proxyMethod}>{form.proxyMethod}</option>
+                )}
+                {SHADOWSOCKS_METHODS.map((cipher) => (
+                  <option key={cipher} value={cipher}>
+                    {cipher}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : form.proxyType === 'trojan' ? (
+            <div />
+          ) : (
+            <div>
+              <label className="field-label" htmlFor="pf-proxy-user">
+                {t('Username')}
+              </label>
+              <input
+                id="pf-proxy-user"
+                className="field"
+                value={form.proxyUsername}
+                onChange={(e) => set('proxyUsername', e.target.value)}
+                autoComplete="off"
+              />
+            </div>
+          )}
 
           <div>
             <label className="field-label" htmlFor="pf-proxy-pass">
@@ -662,7 +768,17 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
             </div>
           )}
 
-          <div className="col-span-2">
+          <div className="col-span-2 flex flex-col gap-2">
+            <label className="flex items-center gap-2 text-ink-muted cursor-pointer">
+              <input
+                id="pf-auto-geo"
+                type="checkbox"
+                checked={form.autoFromProxy}
+                onChange={(e) => set('autoFromProxy', e.target.checked)}
+              />
+              <span>{t('Auto-set timezone, language and postal code from proxy IP')}</span>
+            </label>
+            <div>
             <button
               type="button"
               className="btn"
@@ -676,6 +792,7 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               )}
               {checkingProxy ? t('Checking…') : t('Check proxy')}
             </button>
+            </div>
             <ProxyCheckResult result={proxyCheck} />
           </div>
         </Section>}
@@ -770,6 +887,20 @@ export function ProfileForm({ open, profile, groups, onClose, onSaved }: Props) 
               value={form.languages}
               onChange={(e) => set('languages', e.target.value)}
               placeholder="en-US, en"
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="pf-postal">
+              {t('Postal code')}
+            </label>
+            <input
+              id="pf-postal"
+              className="field font-mono"
+              value={form.postalCode}
+              onChange={(e) => set('postalCode', e.target.value)}
+              placeholder="10001"
+              maxLength={32}
             />
           </div>
 
@@ -1124,7 +1255,7 @@ function ProxyCheckResult({ result }: { result: ProxyCheck | null }) {
   }
 
   const where = result.location
-  const place = [where?.country, where?.timezone].filter(Boolean).join(' · ')
+  const place = [where?.country, where?.timezone, result.postal_code].filter(Boolean).join(' · ')
 
   return (
     <div className="mt-2 space-y-1.5">
@@ -1136,6 +1267,11 @@ function ProxyCheckResult({ result }: { result: ProxyCheck | null }) {
           {result.latency_ms !== null && <> · {result.latency_ms} ms</>}
         </span>
       </p>
+      {result.languages && result.languages.length > 0 && (
+        <p className="text-ink-faint">
+          {t('Suggested languages: {languages}', { languages: result.languages.join(', ') })}
+        </p>
+      )}
       {result.findings.map((finding, index) => (
         <p
           key={index}
